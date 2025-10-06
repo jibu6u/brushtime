@@ -1,0 +1,668 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<title>Brush Mask × Timeline (Gray/Tint) — PC+VR</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  canvas{display:block}
+
+  /* ===== Top bar ===== */
+  #topbar{
+    position:fixed;left:10px;top:10px;z-index:40;display:flex;gap:10px;flex-wrap:wrap;align-items:center;
+    background:rgba(20,20,20,.72);color:#eee;border-radius:12px;padding:10px 12px;backdrop-filter:blur(6px)
+  }
+  #topbar label{font-size:13px;opacity:.95}
+  button,input[type="file"],select,input[type="number"],input[type="text"],input[type="range"]{
+    background:#2a2a2a;color:#fff;border:1px solid #444;border-radius:8px;padding:6px 10px;cursor:pointer
+  }
+  button:hover,input[type="file"]:hover,select:hover{background:#333}
+  input[type="number"]{width:90px}
+  #scrub{width:320px}
+
+  /* ===== Timelines (Left/Right) ===== */
+  #timelines{
+    position:fixed;left:10px;bottom:10px;z-index:30;display:flex;gap:12px;flex-wrap:wrap;align-items:flex-start;
+    background:rgba(20,20,20,.72);color:#eee;border-radius:12px;padding:10px 12px;backdrop-filter:blur(6px);
+    max-width: calc(100vw - 460px);
+  }
+  .tlCol{display:flex;flex-direction:column;gap:6px}
+  .tlTitle{font-weight:600;font-size:13px}
+  canvas.tl{width:640px;height:90px;border:1px solid #444;border-radius:8px;background:#0d0d0d}
+  .list{max-height:180px;overflow:auto;min-width:320px;border:1px solid #444;border-radius:8px;padding:6px}
+  .ev{display:flex;gap:6px;align-items:center;justify-content:space-between;border:1px solid #444;border-radius:8px;padding:4px 6px;margin-bottom:4px}
+  .meta{font-size:12px;color:#ccc}
+  .small{font-size:12px;opacity:.85}
+  .drop-hl{outline:2px dashed #44aaff; outline-offset:-2px}
+
+  /* ===== Builder (Right bottom) ===== */
+  #builder{
+    position:fixed;right:16px;bottom:10px;z-index:34;display:flex;flex-direction:column;gap:8px;
+    background:#111;border:1px solid #444;border-radius:12px;padding:10px;width:420px
+  }
+  #builder h3{margin:0 0 4px 0;font-size:14px;color:#ddd;display:flex;align-items:center;justify-content:space-between}
+  #bBody{display:grid;grid-template-columns:1fr;gap:8px}
+  .bRow{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  #toggleBuilder{padding:4px 8px;font-size:12px}
+  #hint{position:fixed;right:16px;bottom:12px;color:#bbb;font-size:12px;opacity:.8;z-index:20}
+
+  /* ===== Brush Editor (参考 UI) ===== */
+  #editorWrap{
+    position:fixed;right:16px;top:16px;z-index:50;display:none;flex-direction:column;gap:8px;
+    background:#111; border:1px solid #444; border-radius:12px; padding:10px; box-shadow:0 8px 30px rgba(0,0,0,.5); width:460px
+  }
+  #editorHeader{display:flex;align-items:center;gap:8px;justify-content:space-between}
+  #editorHeader h3{margin:0;font-size:14px;color:#ddd}
+  #editorControls{display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:center}
+  #editorControls label{font-size:12px;color:#ddd}
+  #editorControls input[type="range"]{width:140px}
+  #editorCanvas{display:block;background:#000;border-radius:8px;border:1px solid #333;width:100%;height:auto}
+  .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .grow{flex:1}
+
+  /* ===== Toast + UI toggle ===== */
+  #toast{position:fixed;left:50%;top:20px;transform:translateX(-50%);background:#222;color:#fff;border:1px solid #444;border-radius:10px;padding:8px 12px;z-index:60;display:none}
+  .uiHidden{display:none !important}
+</style>
+</head>
+<body>
+  <div id="toast"></div>
+
+  <!-- ===== Top controls ===== -->
+  <div id="topbar" class="ui-block">
+    <label>비디오: <input id="fileVideo" type="file" accept="video/*"></label>
+    <button id="play">재생/일시정지</button>
+    <button id="btnUIToggle">UI 토글</button>
+    <label><input id="showMask" type="checkbox" checked> 마스크 미리보기</label>
+    <span id="ctime">0.00s</span>
+    <input id="scrub" type="range" min="0" max="60" step="0.01" value="0">
+    <span id="dur">/ 60.00s</span>
+    <label>배속:
+      <select id="rate"><option>0.5</option><option selected>1.0</option><option>1.5</option><option>2.0</option></select>
+    </label>
+    <button id="openEditor">브러시 편집창</button>
+    <span id="vrSlot"></span>
+  </div>
+
+  <!-- ===== Timelines ===== -->
+  <div id="timelines" class="ui-block">
+    <div class="tlCol">
+      <div class="tlTitle">LEFT 타임라인 (브러시 영역만 적용)</div>
+      <canvas id="tlLeft" class="tl" width="640" height="90"></canvas>
+      <div class="small">클릭: 재생 위치 이동 · 드래그: 블록 길이(쉬프트+드래그=정확히 0.1s 단위)</div>
+      <div><b>Left 이벤트</b></div>
+      <div id="listL" class="list"></div>
+    </div>
+    <div class="tlCol">
+      <div class="tlTitle">RIGHT 타임라인 (브러시 영역만 적용)</div>
+      <canvas id="tlRight" class="tl" width="640" height="90"></canvas>
+      <div class="small">클릭: 재생 위치 이동 · 드래그: 블록 길이</div>
+      <div><b>Right 이벤트</b></div>
+      <div id="listR" class="list"></div>
+    </div>
+  </div>
+
+  <!-- ===== Builder ===== -->
+  <div id="builder" class="ui-block">
+    <h3>이벤트 설정 <button id="toggleBuilder">접기</button></h3>
+    <div id="bBody">
+      <div class="bRow">
+        <label>쪽:
+          <select id="bSide"><option value="left">Left</option><option value="right">Right</option></select>
+        </label>
+        <label>효과:
+          <select id="bMode">
+            <option value="gray">Grayscale(흑백)</option>
+            <option value="tint">Tint(색상)</option>
+          </select>
+        </label>
+        <label>Tint
+          <select id="bTint">
+            <option value="#ff3b30">Red</option>
+            <option value="#ff9500">Orange</option>
+            <option value="#ffcc00">Yellow</option>
+            <option value="#34c759">Green</option>
+            <option value="#00c7be">Teal</option>
+            <option value="#32ade6">Sky</option>
+            <option value="#007aff">Blue</option>
+            <option value="#5856d6">Indigo</option>
+            <option value="#af52de">Purple</option>
+            <option value="#ff2d55">Pink</option>
+          </select>
+        </label>
+      </div>
+      <div class="bRow">
+        <label>시작(s) <input id="bStart" type="number" min="0" step="0.01" value="0"></label>
+        <label>길이(s) <input id="bDur" type="number" min="0.05" step="0.01" value="2"></label>
+        <label>fadeIn(s) <input id="bIn" type="number" min="0" step="0.01" value="0.25"></label>
+        <label>fadeOut(s) <input id="bOut" type="number" min="0" step="0.01" value="0.25"></label>
+      </div>
+      <div class="bRow">
+        <button id="addEv">이 이벤트 추가</button>
+        <button id="clearAll">모든 이벤트 삭제</button>
+      </div>
+      <div class="small">* 타임라인 캔버스에서 드래그하여 길이를 바로 설정할 수 있어요.</div>
+    </div>
+  </div>
+
+  <div id="hint" class="ui-block">F1 또는 ‘UI 토글’로 패널 숨김/표시 · VR: A=재생/정지, B=미니메뉴 토글, 트리거=클릭, 썸스틱 좌/우=스크럽</div>
+
+  <!-- ===== Brush Editor (1280×720, 업로드 코드 UI 참고) ===== -->
+  <div id="editorWrap" class="ui-block">
+    <div id="editorHeader">
+      <h3>브러시 마스크 입력창 (1280×720 · 저장 시 Lt/Rt 자동 접미사)</h3>
+      <div class="row">
+        <label>대상:
+          <select id="editSide">
+            <option value="left">왼쪽(L)</option>
+            <option value="right">오른쪽(R)</option>
+          </select>
+        </label>
+        <button id="closeEditor">닫기</button>
+      </div>
+    </div>
+    <canvas id="editorCanvas" width="1280" height="720"></canvas>
+    <div id="editorControls">
+      <label>브러시(px)
+        <input id="edBrush" type="range" min="5" max="180" step="1" value="40">
+      </label>
+      <label>페더(px)
+        <input id="edFeather" type="range" min="0" max="60" step="1" value="20">
+      </label>
+      <label><input id="edEraser" type="checkbox"> 지우개</label>
+      <div class="row"><button id="edClear">현재 쪽 전체 지우기</button></div>
+      <div class="row" style="grid-column:1 / span 2">
+        <input id="fname" class="grow" placeholder="파일명 입력 (예: session01)" />
+        <button id="edSave">저장(PNG)</button>
+        <label class="row">불러오기 <input id="edLoad" type="file" accept="image/*"></label>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    import * as THREE from "https://unpkg.com/three@0.160.0/build/three.module.js";
+    import { VRButton } from "https://unpkg.com/three@0.160.0/examples/jsm/webxr/VRButton.js";
+    import { XRControllerModelFactory } from "https://unpkg.com/three@0.160.0/examples/jsm/webxr/XRControllerModelFactory.js";
+
+    /* ========== Helpers / UI ========== */
+    const $=id=>document.getElementById(id);
+    function toast(msg){ const t=$('toast'); t.textContent=msg; t.style.display='block'; clearTimeout(toast._tm); toast._tm=setTimeout(()=>t.style.display='none', 2200); }
+
+    const uiBlocks = document.querySelectorAll('.ui-block');
+    let uiHidden=false;
+    function toggleUI(){ uiHidden=!uiHidden; uiBlocks.forEach(el=>el.classList.toggle('uiHidden', uiHidden)); }
+    window.addEventListener('keydown', e=>{ if(e.key==='F1'){ e.preventDefault(); toggleUI(); }});
+    $('btnUIToggle').onclick=toggleUI;
+
+    /* ========== Renderer / Scene / Camera ========== */
+    const renderer = new THREE.WebGLRenderer({antialias:true, alpha:false});
+    renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+    document.body.appendChild(renderer.domElement);
+    renderer.xr.enabled = true;
+    const scene = new THREE.Scene();
+
+    let cam;
+    function resizeOrtho(){
+      const w=innerWidth, h=innerHeight;
+      cam = new THREE.OrthographicCamera(-w/2, w/2, h/2, -h/2, -1000, 1000);
+      cam.position.set(0,0,10); cam.lookAt(0,0,0);
+      renderer.setSize(w,h);
+    }
+    resizeOrtho();
+
+    // VR button
+    const vrBtn = VRButton.createButton(renderer);
+    $('vrSlot').appendChild(vrBtn);
+    let isInVR=false;
+
+    /* ========== Video / Textures ========== */
+    const video = document.createElement('video');
+    video.setAttribute('playsinline',''); video.setAttribute('webkit-playsinline','');
+    video.playsInline=true; video.loop=false; video.muted=true; video.crossOrigin='anonymous';
+    const videoTex = new THREE.VideoTexture(video);
+    videoTex.colorSpace = THREE.SRGBColorSpace;
+
+    // Placeholder
+    const ph=document.createElement('canvas'); ph.width=1920; ph.height=1080;
+    const pctx=ph.getContext('2d'); const g=pctx.createLinearGradient(0,0,1920,1080);
+    g.addColorStop(0,"#2f2f2f"); g.addColorStop(1,"#5a5a5a");
+    pctx.fillStyle=g; pctx.fillRect(0,0,1920,1080);
+    pctx.fillStyle="#bbb"; pctx.font="64px system-ui"; pctx.textAlign="center"; pctx.textBaseline="middle";
+    pctx.fillText("Placeholder — Upload a video",960,540);
+    const placeholderTex = new THREE.CanvasTexture(ph);
+    placeholderTex.colorSpace = THREE.SRGBColorSpace;
+
+    let sourceTex = placeholderTex;
+    let baseW=1920, baseH=1080;
+
+    /* ========== Masks (per side) ========== */
+    function newMask(){
+      const c=document.createElement('canvas'); c.width=baseW; c.height=baseH;
+      const ctx=c.getContext('2d'); ctx.fillStyle='black'; ctx.fillRect(0,0,baseW,baseH);
+      const tex=new THREE.CanvasTexture(c); tex.minFilter=THREE.LinearFilter; tex.magFilter=THREE.LinearFilter; tex.needsUpdate=true;
+      return {canvas:c, ctx, tex};
+    }
+    let maskLeft = newMask();
+    let maskRight= newMask();
+    function bindMasks(){
+      matLeft.uniforms.mask.value  = maskLeft.tex;
+      matRight.uniforms.mask.value = maskRight.tex;
+      ovMatL.uniforms.mask.value   = maskLeft.tex;
+      ovMatR.uniforms.mask.value   = maskRight.tex;
+    }
+
+    /* ========== Shader (Gray/Tint × Mask × Envelope) ========== */
+    // mode: 0=gray, 1=tint
+    const makeMat = ()=> new THREE.ShaderMaterial({
+      uniforms:{
+        map:{value:sourceTex},
+        texSize:{value:new THREE.Vector2(baseW,baseH)},
+        mask:{value:null},
+        effMix:{value:0.0},              // 0..1 (timeline envelope)
+        mode:{value:0},                  // 0 gray, 1 tint
+        tint:{value:new THREE.Color("#ff3b30")}
+      },
+      vertexShader:`attribute vec2 aUv; varying vec2 vUv;
+        void main(){ vUv=aUv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+      fragmentShader:`precision highp float;
+        uniform sampler2D map, mask;
+        uniform float effMix;
+        uniform int mode;
+        uniform vec3 tint;
+        varying vec2 vUv;
+
+        vec4 doGray(vec4 c){ float g=dot(c.rgb, vec3(0.299,0.587,0.114)); return vec4(vec3(g), c.a); }
+        vec4 doTint(vec4 c){ return vec4(mix(c.rgb, tint, 0.6), c.a); }
+
+        void main(){
+          vec4 base = texture2D(map, vUv);
+          float m = texture2D(mask, vUv).r; // brush area 0..1
+          vec4 eff = (mode==0) ? doGray(base) : doTint(base);
+          float k = clamp(m * effMix, 0.0, 1.0);
+          gl_FragColor = mix(base, eff, k);
+        }`,
+      transparent:false
+    });
+
+    const matLeft = makeMat();
+    const matRight= makeMat();
+
+    // Mask overlay (preview)
+    const ovMatL = new THREE.ShaderMaterial({
+      uniforms:{mask:{value:null}},
+      vertexShader:`attribute vec2 aUv; varying vec2 vUv; void main(){ vUv=aUv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+      fragmentShader:`precision highp float; varying vec2 vUv; uniform sampler2D mask;
+        void main(){ float a=texture2D(mask,vUv).r * 0.35; gl_FragColor=vec4(1.0,0.0,0.0, a); }`,
+      transparent:true, depthWrite:false
+    });
+    const ovMatR = new THREE.ShaderMaterial({
+      uniforms:{mask:{value:null}},
+      vertexShader:`attribute vec2 aUv; varying vec2 vUv; void main(){ vUv=aUv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+      fragmentShader:`precision highp float; varying vec2 vUv; uniform sampler2D mask;
+        void main(){ float a=texture2D(mask,vUv).r * 0.35; gl_FragColor=vec4(0.0,0.55,1.0, a); }`,
+      transparent:true, depthWrite:false
+    });
+
+    bindMasks();
+
+    /* ========== Panels (PC) & Boards (VR) ========== */
+    let quadW=0, quadH=0, leftCenterX=0, rightCenterX=0;
+    let meshLeft, meshRight, ovMaskL, ovMaskR;
+
+    const gPlane = new THREE.PlaneGeometry(1,1);
+    function rebuildPanels(){
+      [meshLeft,meshRight,ovMaskL,ovMaskR].forEach(m=>{ if(m){ scene.remove(m); m.geometry?.dispose?.(); }});
+      const w=innerWidth, h=innerHeight;
+      const vidW = (sourceTex===videoTex ? (video.videoWidth||baseW) : baseW);
+      const vidH = (sourceTex===videoTex ? (video.videoHeight||baseH): baseH);
+      const aspect = vidW/Math.max(1,vidH);
+      const panelH=h; quadW=panelH*aspect; quadH=panelH;
+
+      const makeQuad=(xCenter)=>{
+        const x0=xCenter-quadW/2, x1=xCenter+quadW/2, y0=-quadH/2, y1=quadH/2;
+        const pos=new Float32Array([ x0,y0,0, x1,y0,0, x1,y1,0,  x0,y0,0, x1,y1,0, x0,y1,0 ]);
+        const uvs=new Float32Array([ 0,0, 1,0, 1,1,  0,0, 1,1, 0,1 ]);
+        const g=new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.BufferAttribute(pos,3));
+        g.setAttribute('aUv', new THREE.BufferAttribute(uvs,2));
+        return g;
+      };
+      leftCenterX  = -w/4;
+      rightCenterX =  w/4;
+
+      meshLeft  = new THREE.Mesh(makeQuad(leftCenterX),  matLeft);
+      meshRight = new THREE.Mesh(makeQuad(rightCenterX), matRight);
+      ovMaskL   = new THREE.Mesh(meshLeft.geometry.clone(),  ovMatL);
+      ovMaskR   = new THREE.Mesh(meshRight.geometry.clone(), ovMatR);
+      ovMaskL.visible = ovMaskR.visible = $('showMask').checked;
+
+      scene.add(meshLeft, meshRight, ovMaskL, ovMaskR);
+
+      matLeft.uniforms.texSize.value.set(baseW, baseH);
+      matRight.uniforms.texSize.value.set(baseW, baseH);
+      matLeft.uniforms.map.value  = sourceTex;
+      matRight.uniforms.map.value = sourceTex;
+
+      cam.left=-w/2; cam.right=w/2; cam.top=h/2; cam.bottom=-h/2; cam.updateProjectionMatrix();
+      renderer.setSize(w,h);
+    }
+    rebuildPanels();
+
+    $('showMask').onchange = ()=>{ if(ovMaskL&&ovMaskR){ ovMaskL.visible=ovMaskR.visible=$('showMask').checked; } };
+
+    /* ========== Timeline events (Left/Right) ========== */
+    // Event: {id, side, mode('gray'|'tint'), tintHex, start, dur, fin, fout}
+    let nextEvId=1, eventsL=[], eventsR=[];
+    const tlLeft=$('tlLeft'), tlRight=$('tlRight');
+    const tctxL=tlLeft.getContext('2d'), tctxR=tlRight.getContext('2d');
+
+    function duration(){ return (sourceTex===videoTex && isFinite(video.duration) && video.duration>0)? video.duration : 60.0; }
+    function xOf(t, W){ return Math.max(0, Math.min(W, t/Math.max(0.001,duration()) * W)); }
+    function drawTL(ctx, evs, curT){
+      const W=ctx.canvas.width, H=ctx.canvas.height;
+      ctx.clearRect(0,0,W,H);
+      ctx.fillStyle='#0d0d0d'; ctx.fillRect(0,0,W,H); ctx.strokeStyle='#333'; ctx.strokeRect(0,0,W,H);
+      evs.forEach(ev=>{
+        const x0=xOf(ev.start,W), x1=xOf(ev.start+ev.dur,W);
+        ctx.fillStyle = (ev.mode==='tint'? ev.tintHex : '#cccccc') + 'cc';
+        ctx.fillRect(x0,2, Math.max(2,x1-x0), H-4);
+      });
+      const cx=xOf(curT,W); ctx.strokeStyle='#e5e5e5'; ctx.beginPath(); ctx.moveTo(cx,0); ctx.lineTo(cx,H); ctx.stroke();
+    }
+    function redrawTL(){
+      const t=(sourceTex===videoTex)?video.currentTime:0;
+      drawTL(tctxL, eventsL, t); drawTL(tctxR, eventsR, t);
+    }
+
+    function envelope(ev, t){
+      const s=ev.start, e=ev.start+ev.dur;
+      if(t<=s || t>=e) return 0;
+      if(t < s+ev.fin)  return (ev.fin<=0)?1 : (t-s)/Math.max(ev.fin,1e-6);
+      if(t > e-ev.fout) return (ev.fout<=0)?1 : (e-t)/Math.max(ev.fout,1e-6);
+      return 1;
+    }
+    function pickActive(evs, t){
+      // 겹치면 가장 최신 이벤트 우선(마지막에 추가)
+      let best=null, wbest=0;
+      for(let i=0;i<evs.length;i++){
+        const ev=evs[i]; const w=envelope(ev,t);
+        if(w>wbest || (w===wbest && w>0 && ev.id>(best?.id||-1))){ best=ev; wbest=w; }
+      }
+      return {ev:best, w:wbest};
+    }
+
+    // TL click/drag: 클릭=이동, 드래그=새 이벤트(현재 Builder 설정 사용)
+    function tlPointer(canvas, which){
+      let dragging=false, x0=0;
+      canvas.addEventListener('pointerdown', e=>{
+        const r=canvas.getBoundingClientRect(); const x=e.clientX-r.left; x0=x;
+        if(e.shiftKey){ dragging=true; } else {
+          const t = x / canvas.width * duration();
+          if(sourceTex===videoTex) video.currentTime=Math.max(0,Math.min(duration(),t));
+          // builder 시작값 sync
+          $('bSide').value=which; $('bStart').value=(video.currentTime||t).toFixed(2);
+        }
+      });
+      addEventListener('pointerup', ()=>{ if(!dragging) return; dragging=false;
+        const r=canvas.getBoundingClientRect(); const x1=Math.max(0,Math.min(canvas.width, lastX)); // lastX set in move
+        const xa=Math.min(x0,x1), xb=Math.max(x0,x1);
+        if(Math.abs(xb-xa)<3) return;
+        const t0 = xa/canvas.width*duration(), t1=xb/canvas.width*duration();
+        createEvent(which, t0, Math.max(0.05, t1-t0));
+      });
+      let lastX=0;
+      canvas.addEventListener('pointermove', e=>{
+        if(!dragging) return;
+        const r=canvas.getBoundingClientRect(); lastX=e.clientX-r.left;
+        // 가이드선은 생략, 드롭 시 생성
+      });
+    }
+    tlPointer(tlLeft,'left'); tlPointer(tlRight,'right');
+
+    const listL=$('listL'), listR=$('listR');
+    function renderLists(){
+      function mk(list, evs){
+        list.innerHTML='';
+        [...evs].sort((a,b)=>a.start-b.start || a.id-b.id).forEach(ev=>{
+          const row=document.createElement('div'); row.className='ev';
+          const meta=document.createElement('div'); meta.className='meta';
+          const end=(ev.start+ev.dur).toFixed(2);
+          meta.textContent = `#${ev.id} ${ev.mode}${ev.mode==='tint'?'('+ev.tintHex+')':''} — ${ev.start.toFixed(2)}–${end}s · fade ${ev.fin}/${ev.fout}`;
+          const del=document.createElement('button'); del.textContent='삭제';
+          del.onclick=()=>{ const arr=(ev.side==='left'?eventsL:eventsR); const i=arr.findIndex(x=>x.id===ev.id); if(i>=0) arr.splice(i,1); renderLists(); };
+          row.appendChild(meta); row.appendChild(del); list.appendChild(row);
+        });
+      }
+      mk(listL, eventsL); mk(listR, eventsR);
+      redrawTL();
+    }
+
+    function createEvent(side, start, dur){
+      const mode=$('bMode').value, tintHex=$('bTint').value;
+      const nv = {
+        id: nextEvId++,
+        side, mode, tintHex,
+        start: Math.max(0, isFinite(start)?start:parseFloat($('bStart').value)||0),
+        dur:   Math.max(0.05, isFinite(dur)?dur:parseFloat($('bDur').value)||2),
+        fin:   Math.max(0, parseFloat($('bIn').value)||0.25),
+        fout:  Math.max(0, parseFloat($('bOut').value)||0.25)
+      };
+      (side==='left'?eventsL:eventsR).push(nv);
+      renderLists();
+    }
+
+    $('addEv').onclick=()=>{ createEvent($('bSide').value, parseFloat($('bStart').value)||0, parseFloat($('bDur').value)||2); };
+    $('clearAll').onclick=()=>{ if(confirm('모든 이벤트를 삭제할까요?')){ eventsL.length=0; eventsR.length=0; renderLists(); } };
+
+    function toTHREEColor(hex){ const c=new THREE.Color(hex); return c; }
+
+    /* ========== Video load / play ========== */
+    const fileVideo=$('fileVideo'), playBtn=$('play'), ctime=$('ctime'), durTxt=$('dur'), scrub=$('scrub'), rate=$('rate');
+    fileVideo.addEventListener('change', e=>{
+      const f=e.target.files?.[0]; if(!f) return;
+      const url=URL.createObjectURL(f);
+      video.src=url;
+      video.onloadedmetadata=()=>{
+        baseW=video.videoWidth||1920; baseH=video.videoHeight||1080;
+        // 기존 마스크를 비디오 해상도로 리스케일
+        const rescale=(m)=>{
+          const tmp=document.createElement('canvas'); tmp.width=baseW; tmp.height=baseH;
+          tmp.getContext('2d').drawImage(m.canvas,0,0, baseW,baseH);
+          m.canvas.width=baseW; m.canvas.height=baseH; m.ctx=m.canvas.getContext('2d');
+          m.ctx.drawImage(tmp,0,0); m.tex.needsUpdate=true;
+        };
+        rescale(maskLeft); rescale(maskRight);
+        matLeft.uniforms.texSize.value.set(baseW,baseH);
+        matRight.uniforms.texSize.value.set(baseW,baseH);
+
+        sourceTex=videoTex;
+        matLeft.uniforms.map.value=videoTex;
+        matRight.uniforms.map.value=videoTex;
+        rebuildPanels();
+
+        scrub.max=(+video.duration).toFixed(2);
+        durTxt.textContent = `/ ${(+video.duration).toFixed(2)}s`;
+      };
+      video.onerror=()=>toast('비디오를 재생할 수 없습니다. 코덱/형식을 확인해주세요.');
+    });
+    async function tryPlay(){ if(!video.src) return; try{ const p=video.play(); if(p && p.catch) await p; }catch(e){ toast('재생 권한이 차단됨. 한 번 더 눌러주세요.'); } }
+    playBtn.onclick=()=>{ if(!video.src) return; if(video.paused) tryPlay(); else video.pause(); };
+    rate.onchange=()=>{ video.playbackRate=parseFloat(rate.value)||1; };
+    scrub.addEventListener('input', ()=>{ if(sourceTex===videoTex){ video.currentTime=parseFloat(scrub.value)||0; } });
+
+    /* ========== Brush Editor (1280×720) ========== */
+    const editorWrap=$('editorWrap'), editorCanvas=$('editorCanvas'), ectx=editorCanvas.getContext('2d');
+    const OPEN=$('openEditor'), CLOSE=$('closeEditor');
+    const editSideSel=$('editSide'), edBrush=$('edBrush'), edFeather=$('edFeather'), edEraser=$('edEraser');
+    const edClear=$('edClear'), edSave=$('edSave'), edLoad=$('edLoad'), fname=$('fname');
+
+    OPEN.onclick=()=>{ editorWrap.style.display=(editorWrap.style.display==='none'||!editorWrap.style.display)?'flex':'none'; drawEditorBG(); };
+    CLOSE.onclick=()=>{ editorWrap.style.display='none'; };
+
+    function drawEditorBG(){
+      ectx.clearRect(0,0,editorCanvas.width,editorCanvas.height);
+      if(sourceTex===videoTex && video.readyState>=2){
+        const tmp=document.createElement('canvas'); tmp.width=1280; tmp.height=720;
+        const tctx=tmp.getContext('2d'); tctx.drawImage(video,0,0,1280,720); ectx.drawImage(tmp,0,0);
+      }else{ ectx.fillStyle="#111"; ectx.fillRect(0,0,1280,720); }
+      const m=(editSideSel.value==='left')?maskLeft:maskRight;
+      ectx.save(); ectx.globalAlpha=0.35; ectx.drawImage(m.canvas,0,0,1280,720); ectx.restore();
+    }
+
+    function exyToMask(ex,ey){ return { x: ex*baseW/1280, y: ey*baseH/720 }; }
+    function stampFeather(ctx, x, y, r, fthr, erase){
+      const R=Math.max(1, r + Math.max(0,fthr));
+      const grad=ctx.createRadialGradient(x,y, Math.max(0.001,r), x,y, R);
+      grad.addColorStop(0,'rgba(255,255,255,1)');
+      grad.addColorStop(Math.min(0.999,r/R),'rgba(255,255,255,1)');
+      grad.addColorStop(1,'rgba(255,255,255,0)');
+      ctx.save(); ctx.globalCompositeOperation=erase?'destination-out':'source-over';
+      ctx.fillStyle=grad; ctx.beginPath(); ctx.arc(x,y,R,0,Math.PI*2); ctx.fill(); ctx.restore();
+    }
+
+    let painting=false, lastX=0, lastY=0;
+    editorCanvas.addEventListener('pointerdown', e=>{
+      painting=true; const r=editorCanvas.getBoundingClientRect(); paintAt(e.clientX-r.left, e.clientY-r.top);
+    });
+    editorCanvas.addEventListener('pointermove', e=>{
+      if(!painting) return; const r=editorCanvas.getBoundingClientRect(); paintAt(e.clientX-r.left, e.clientY-r.top);
+    });
+    addEventListener('pointerup', ()=>{ painting=false; });
+
+    function paintAt(ex,ey){
+      const r=parseFloat(edBrush.value), f=parseFloat(edFeather.value), erase=edEraser.checked;
+      const m=(editSideSel.value==='left')?maskLeft:maskRight;
+      const p=exyToMask(ex,ey);
+      if(!painting){ stampFeather(m.ctx, p.x,p.y, r*baseW/1280, f*baseW/1280, erase); }
+      else{
+        const steps=1+Math.floor(Math.hypot(ex-lastX,ey-lastY)/4);
+        for(let s=1;s<=steps;s++){
+          const t=s/steps, xx=lastX+(ex-lastX)*t, yy=lastY+(ey-lastY)*t;
+          const pp=exyToMask(xx,yy); stampFeather(m.ctx, pp.x,pp.y, r*baseW/1280, f*baseW/1280, erase);
+        }
+      }
+      m.tex.needsUpdate=true; drawEditorBG(); lastX=ex; lastY=ey;
+    }
+
+    edClear.onclick=()=>{ const m=(editSideSel.value==='left')?maskLeft:maskRight; m.ctx.globalCompositeOperation='source-over'; m.ctx.fillStyle='black'; m.ctx.fillRect(0,0,baseW,baseH); m.tex.needsUpdate=true; drawEditorBG(); };
+    edSave.onclick=()=>{ const base=(fname.value||'mask').trim(); const side=(editSideSel.value==='left')?'Lt':'Rt'; const m=(editSideSel.value==='left')?maskLeft:maskRight; const a=document.createElement('a'); a.href=m.canvas.toDataURL('image/png'); a.download=`${base}_${side}.png`; a.click(); };
+    edLoad.addEventListener('change', e=>{
+      const f=e.target.files?.[0]; if(!f) return; const url=URL.createObjectURL(f); const img=new Image(); img.crossOrigin='anonymous';
+      img.onload=()=>{ const m=(editSideSel.value==='left')?maskLeft:maskRight; m.ctx.globalCompositeOperation='source-over'; m.ctx.fillStyle='black'; m.ctx.fillRect(0,0,baseW,baseH); m.ctx.drawImage(img,0,0,baseW,baseH); m.tex.needsUpdate=true; drawEditorBG(); };
+      img.src=url;
+    });
+
+    /* ========== Builder refs ========== */
+    const bSide=$('bSide'), bMode=$('bMode'), bTint=$('bTint'), bStart=$('bStart'), bDur=$('bDur'), bIn=$('bIn'), bOut=$('bOut');
+
+    /* ========== VR controllers: mini menu (Play/Pause, -2s, +2s, UI 토글) ========== */
+    const controller1=renderer.xr.getController(0), controller2=renderer.xr.getController(1);
+    scene.add(controller1, controller2);
+    const controllerModelFactory=new XRControllerModelFactory();
+    const grip1=renderer.xr.getControllerGrip(0); grip1.add(controllerModelFactory.createControllerModel(grip1)); scene.add(grip1);
+    const grip2=renderer.xr.getControllerGrip(1); grip2.add(controllerModelFactory.createControllerModel(grip2)); scene.add(grip2);
+
+    function buildRay(){ const geo=new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0,0,0), new THREE.Vector3(0,0,-1)]); const line=new THREE.Line(geo, new THREE.LineBasicMaterial({color:0x00ffff})); line.scale.z=3.0; return line; }
+    controller1.add(buildRay()); controller2.add(buildRay());
+
+    const vrMenu=new THREE.Group(); scene.add(vrMenu);
+    vrMenu.position.set(0,-0.9,-1.6);
+    const interactive=[];
+    function makeBtn(label,w=0.28,h=0.1){
+      const c=document.createElement('canvas'); c.width=512; c.height=180;
+      const ctx=c.getContext('2d'); ctx.fillStyle='#2a2a2a'; ctx.fillRect(8,8,496,164);
+      ctx.fillStyle='#ddd'; ctx.font='bold 52px system-ui'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText(label,256,90);
+      const tex=new THREE.CanvasTexture(c); tex.colorSpace=THREE.SRGBColorSpace;
+      const m=new THREE.MeshBasicMaterial({map:tex, transparent:true});
+      const g=new THREE.PlaneGeometry(w,h);
+      const mesh=new THREE.Mesh(g,m); interactive.push(mesh); return mesh;
+    }
+    const btnPlay=makeBtn('Play / Pause'); btnPlay.position.set(-0.45,0,0);
+    const btnBack=makeBtn('⟵ 2s');        btnBack.position.set( 0.00,0,0);
+    const btnFwd =makeBtn('2s ⟶');        btnFwd .position.set( 0.45,0,0);
+    const btnUIT =makeBtn('UI 토글');      btnUIT .position.set( 0.00,-0.14,0);
+    vrMenu.add(btnPlay,btnBack,btnFwd,btnUIT);
+    function showVRMenu(v){ vrMenu.visible=v; }
+    showVRMenu(true);
+
+    const raycaster=new THREE.Raycaster(); const tempMat=new THREE.Matrix4();
+    function intersectController(ctrl){
+      tempMat.identity().extractRotation(ctrl.matrixWorld);
+      raycaster.ray.origin.setFromMatrixPosition(ctrl.matrixWorld);
+      raycaster.ray.direction.set(0,0,-1).applyMatrix4(tempMat);
+      return raycaster.intersectObjects(interactive,false);
+    }
+    function onSelect(ctrl){
+      const hits=intersectController(ctrl);
+      if(hits.length>0){
+        const obj=hits[0].object;
+        if(obj===btnPlay){ if(video.paused) tryPlay(); else video.pause(); }
+        else if(obj===btnBack){ if(sourceTex===videoTex){ video.currentTime=Math.max(0, video.currentTime-2); } }
+        else if(obj===btnFwd ){ if(sourceTex===videoTex){ video.currentTime=Math.min(duration(), video.currentTime+2); } }
+        else if(obj===btnUIT ){ toggleUI(); showVRMenu(false); }
+      }
+    }
+    controller1.addEventListener('selectstart', ()=>onSelect(controller1));
+    controller2.addEventListener('selectstart', ()=>onSelect(controller2));
+
+    let prevA=false, prevB=false;
+    function pollPad(dt){
+      [controller1,controller2].forEach(ctrl=>{
+        const gp=ctrl.gamepad; if(!gp) return;
+        const axX=gp.axes?.[2] ?? gp.axes?.[0] ?? 0;
+        if(Math.abs(axX)>0.25 && sourceTex===videoTex && !isNaN(video.currentTime)){
+          const speed=1.5; video.currentTime=Math.max(0, Math.min(duration(), video.currentTime+axX*dt*speed));
+        }
+        let a=false,b=false; gp.buttons?.forEach((bt,idx)=>{ if(bt.pressed){ if(idx===4||idx===0) a=true; if(idx===5||idx===1) b=true; }});
+        if(a && !prevA){ if(video.paused) tryPlay(); else video.pause(); }
+        if(b && !prevB){ showVRMenu(!vrMenu.visible); }
+        prevA=a; prevB=b;
+      });
+    }
+
+    /* ========== Session & Loop ========== */
+    renderer.xr.addEventListener('sessionstart', ()=>{ isInVR=true; });
+    renderer.xr.addEventListener('sessionend',   ()=>{ isInVR=false; });
+
+    function updateEnvelopes(){
+      const t=(sourceTex===videoTex)?video.currentTime:0;
+      function applySide(mat, evs){
+        const {ev,w}=pickActive(evs,t);
+        mat.uniforms.effMix.value = w;
+        if(ev){
+          mat.uniforms.mode.value = (ev.mode==='tint')?1:0;
+          if(ev.mode==='tint'){ mat.uniforms.tint.value = toTHREEColor(ev.tintHex); }
+        }
+      }
+      applySide(matLeft, eventsL); applySide(matRight, eventsR);
+    }
+
+    function tickUI(){
+      const t=(sourceTex===videoTex)?video.currentTime:0;
+      $('ctime').textContent = `${t.toFixed(2)}s`;
+      if(document.activeElement!==$('scrub')) $('scrub').value=t.toFixed(2);
+      redrawTL();
+    }
+
+    let last=performance.now();
+    renderer.setAnimationLoop(()=>{
+      const now=performance.now(); const dt=Math.min(0.05,(now-last)/1000); last=now;
+
+      // 비디오 프레임 준비 여부
+      const ready=(sourceTex===videoTex && video.readyState>=2);
+      if(ready) videoTex.needsUpdate=true;
+
+      // 타임라인 → 셰이더에 envelope 반영
+      updateEnvelopes();
+
+      if(isInVR){ pollPad(dt); }
+      renderer.render(scene, cam);
+      tickUI();
+    });
+
+    addEventListener('resize', ()=>{ resizeOrtho(); rebuildPanels(); });
+
+  </script>
+</body>
+</html>
